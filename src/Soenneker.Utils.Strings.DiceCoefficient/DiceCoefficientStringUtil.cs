@@ -41,7 +41,7 @@ public static class DiceCoefficientStringUtil
             return 1.0;
 
         if (s1.Length < 2 || s2.Length < 2)
-            return s1 == s2 ? 1.0 : 0.0;
+            return 0.0;
 
         string indexed = s1.Length <= s2.Length ? s1 : s2;
         string scanned = ReferenceEquals(indexed, s1) ? s2 : s1;
@@ -57,6 +57,8 @@ public static class DiceCoefficientStringUtil
 
             intersectionSize++;
             frequency--;
+            if (intersectionSize == indexed.Length - 1)
+                break;
         }
 
         // Calculate the Dice Coefficient
@@ -67,7 +69,8 @@ public static class DiceCoefficientStringUtil
 
     private static Dictionary<uint, int> GetBigramsWithFrequency(string input)
     {
-        var bigrams = new Dictionary<uint, int>(input.Length - 1);
+        // Repeated text can contain millions of pairs but only a few distinct keys.
+        var bigrams = new Dictionary<uint, int>(System.Math.Min(input.Length - 1, 1024));
 
         for (var i = 0; i < input.Length - 1; i++)
         {

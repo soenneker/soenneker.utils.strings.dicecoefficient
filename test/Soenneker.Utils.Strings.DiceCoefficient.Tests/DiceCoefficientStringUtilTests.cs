@@ -12,6 +12,12 @@ public class DiceCoefficientStringUtilTests : HostedUnitTest
     }
 
     [Test]
+    public void Repeated_pairs_are_limited_by_the_shorter_input()
+    {
+        DiceCoefficientStringUtil.Calculate(new string('x', 5001), new string('x', 15001)).Should().Be(0.5);
+    }
+
+    [Test]
     [Arguments("", "", 1)] // Two empty strings are identical
     [Arguments("abc", "", 0)] // One empty string results in no similarity
     [Arguments("", "xyz", 0)] // One empty string results in no similarity
