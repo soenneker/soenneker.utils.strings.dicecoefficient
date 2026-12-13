@@ -12,6 +12,18 @@ public class DiceCoefficientStringUtilTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments(33)]
+    [Arguments(34)]
+    [Arguments(385)]
+    [Arguments(386)]
+    public void Exhausted_and_zero_bigrams_are_distinct_from_unused_slots(int length)
+    {
+        string left = new string('\0', length);
+        string right = new string('\0', length - 1) + "x";
+        DiceCoefficientStringUtil.Calculate(left, right).Should().Be((double)(length - 2) / (length - 1));
+    }
+
+    [Test]
     public void Repeated_pairs_are_limited_by_the_shorter_input()
     {
         DiceCoefficientStringUtil.Calculate(new string('x', 5001), new string('x', 15001)).Should().Be(0.5);

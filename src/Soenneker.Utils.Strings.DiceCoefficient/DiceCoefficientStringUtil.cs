@@ -45,6 +45,12 @@ public static class DiceCoefficientStringUtil
 
         string indexed = s1.Length <= s2.Length ? s1 : s2;
         string scanned = ReferenceEquals(indexed, s1) ? s2 : s1;
+        if (indexed.Length <= 33 && scanned.Length <= 128)
+            return CalculateShort(indexed, scanned);
+
+        if (indexed.Length <= 385 && scanned.Length <= 4096)
+            return CalculateMedium(indexed, scanned);
+
         Dictionary<uint, int> frequencies = GetBigramsWithFrequency(indexed);
         var intersectionSize = 0;
 
@@ -65,6 +71,70 @@ public static class DiceCoefficientStringUtil
         double diceCoefficient = (2.0 * intersectionSize) / (s1.Length + s2.Length - 2);
 
         return diceCoefficient;
+    }
+
+    private static double CalculateMedium(string indexed, string scanned)
+    {
+        // Keep at least one quarter of the 4 KiB table empty for terminating probes.
+        // Count one denotes an exhausted entry so collisions remain searchable.
+        Span<(uint Key, int Count)> table = stackalloc (uint, int)[512];
+        table.Clear();
+
+        for (var i = 0; i < indexed.Length - 1; i++)
+        {
+            uint key = ((uint)indexed[i] << 16) | indexed[i + 1];
+            ref var entry = ref table[FindSlot(table, key)];
+            if (entry.Count == 0)
+                entry = (key, 2);
+            else
+                entry.Count++;
+        }
+
+        var intersection = 0;
+        for (var i = 0; i < scanned.Length - 1; i++)
+        {
+            uint key = ((uint)scanned[i] << 16) | scanned[i + 1];
+            ref int count = ref table[FindSlot(table, key)].Count;
+            if (count <= 1)
+                continue;
+
+            count--;
+            if (++intersection == indexed.Length - 1)
+                break;
+        }
+
+        return 2.0 * intersection / (indexed.Length + scanned.Length - 2);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindSlot(ReadOnlySpan<(uint Key, int Count)> table, uint key)
+    {
+        int slot = (int)(unchecked(key * 2654435769u) >> 23);
+        while (table[slot].Count != 0 && table[slot].Key != key)
+            slot = (slot + 1) & 511;
+        return slot;
+    }
+
+    private static double CalculateShort(string indexed, string scanned)
+    {
+        Span<uint> remaining = stackalloc uint[indexed.Length - 1];
+        for (int i = 0; i < remaining.Length; i++)
+            remaining[i] = ((uint)indexed[i] << 16) | indexed[i + 1];
+
+        for (int i = 0; i < scanned.Length - 1 && !remaining.IsEmpty; i++)
+        {
+            uint bigram = ((uint)scanned[i] << 16) | scanned[i + 1];
+            int match = remaining.IndexOf(bigram);
+            if (match < 0)
+                continue;
+
+            // Consume exactly one occurrence. The order of unmatched bigrams is immaterial.
+            remaining[match] = remaining[^1];
+            remaining = remaining[..^1];
+        }
+
+        int intersection = indexed.Length - 1 - remaining.Length;
+        return 2.0 * intersection / (indexed.Length + scanned.Length - 2);
     }
 
     private static Dictionary<uint, int> GetBigramsWithFrequency(string input)
