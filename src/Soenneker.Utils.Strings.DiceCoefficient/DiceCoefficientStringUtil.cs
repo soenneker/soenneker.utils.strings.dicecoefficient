@@ -51,7 +51,33 @@ public static class DiceCoefficientStringUtil
         if (indexed.Length <= 385 && scanned.Length <= 4096)
             return CalculateMedium(indexed, scanned);
 
-        Dictionary<uint, int> frequencies = GetBigramsWithFrequency(indexed);
+        Dictionary<uint, int> frequencies = _spare ?? new Dictionary<uint, int>(System.Math.Min(indexed.Length - 1, 1024));
+        _spare = null;
+        try
+        {
+            return CalculateLarge(indexed, scanned, frequencies);
+        }
+        finally
+        {
+            if (frequencies.Capacity <= 4096)
+            {
+                frequencies.Clear();
+                _spare = frequencies;
+            }
+        }
+    }
+
+    [ThreadStatic]
+    private static Dictionary<uint, int>? _spare;
+
+    private static double CalculateLarge(string indexed, string scanned, Dictionary<uint, int> frequencies)
+    {
+        for (var i = 0; i < indexed.Length - 1; i++)
+        {
+            uint bigram = ((uint)indexed[i] << 16) | indexed[i + 1];
+            CollectionsMarshal.GetValueRefOrAddDefault(frequencies, bigram, out _)++;
+        }
+
         var intersectionSize = 0;
 
         for (var i = 0; i < scanned.Length - 1; i++)
@@ -67,8 +93,7 @@ public static class DiceCoefficientStringUtil
                 break;
         }
 
-        // Calculate the Dice Coefficient
-        double diceCoefficient = (2.0 * intersectionSize) / (s1.Length + s2.Length - 2);
+        double diceCoefficient = (2.0 * intersectionSize) / (indexed.Length + scanned.Length - 2);
 
         return diceCoefficient;
     }
@@ -135,21 +160,5 @@ public static class DiceCoefficientStringUtil
 
         int intersection = indexed.Length - 1 - remaining.Length;
         return 2.0 * intersection / (indexed.Length + scanned.Length - 2);
-    }
-
-    private static Dictionary<uint, int> GetBigramsWithFrequency(string input)
-    {
-        // Repeated text can contain millions of pairs but only a few distinct keys.
-        var bigrams = new Dictionary<uint, int>(System.Math.Min(input.Length - 1, 1024));
-
-        for (var i = 0; i < input.Length - 1; i++)
-        {
-            uint bigram = ((uint)input[i] << 16) | input[i + 1];
-
-            ref int count = ref CollectionsMarshal.GetValueRefOrAddDefault(bigrams, bigram, out _);
-            count++;
-        }
-
-        return bigrams;
     }
 }
