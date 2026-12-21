@@ -1,7 +1,9 @@
+using System.Runtime.Intrinsics;
 using System.Runtime.InteropServices;
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System;
-using System.Collections.Generic;
+using System.Numerics;
 using Soenneker.Extensions.String;
 
 namespace Soenneker.Utils.Strings.DiceCoefficient;
@@ -50,60 +52,120 @@ public static class DiceCoefficientStringUtil
         if (indexed.Length == 2)
             return scanned.Contains(indexed, StringComparison.Ordinal) ? 2.0 / scanned.Length : 0.0;
 
-        if (indexed.Length <= 33 && scanned.Length <= 128)
-            return CalculateShort(indexed, scanned);
+        if (scanned.Length <= 8)
+            return 2.0 * CountTiny(indexed, scanned) / (indexed.Length + scanned.Length - 2);
 
-        if (indexed.Length <= 385 && scanned.Length <= 4096)
-            return CalculateMedium(indexed, scanned);
+        if (indexed.Length == 3)
+        {
+            ReadOnlySpan<char> text = scanned;
+            int first = text.IndexOf(indexed.AsSpan(0, 2));
+            int count = first < 0 ? 0 : 1;
+            if (first >= 0 && indexed[0] == indexed[1] && indexed[1] == indexed[2])
+                text = text[(first + 1)..];
 
-        Dictionary<uint, int> frequencies = _spare ?? new Dictionary<uint, int>(System.Math.Min(indexed.Length - 1, 1024));
-        _spare = null;
+            if (text.Contains(indexed.AsSpan(1), StringComparison.Ordinal))
+                count++;
+
+            return 2.0 * count / ((double)scanned.Length + 1);
+        }
+
+        int common = CountCommon(indexed, scanned);
+        return 2.0 * common / ((double)indexed.Length + scanned.Length - 2);
+    }
+
+    private static int CountCommon(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
+    {
+        // Remove matched pairs, leaving one character at each boundary for crossing pairs.
+        int matched = 0;
+        if (indexed[0] == scanned[0])
+        {
+            matched = indexed.CommonPrefixLength(scanned) - 1;
+            indexed = indexed[matched..];
+            scanned = scanned[matched..];
+        }
+
+        if (indexed[^1] == scanned[^1])
+        {
+            int suffix = 0;
+            while (indexed.Length - suffix > 32 &&
+                   indexed.Slice(indexed.Length - suffix - 33, 32).SequenceEqual(scanned.Slice(scanned.Length - suffix - 33, 32)))
+                suffix += 32;
+
+            while (suffix < indexed.Length - 1 && indexed[^(suffix + 2)] == scanned[^(suffix + 2)])
+                suffix++;
+
+            matched += suffix;
+            indexed = indexed[..^suffix];
+            scanned = scanned[..^suffix];
+        }
+
+        if (indexed.Length <= 1)
+            return matched;
+        if (indexed.Length == 2)
+            return matched + (scanned.Contains(indexed, StringComparison.Ordinal) ? 1 : 0);
+        if ((indexed.Length <= 64 && scanned.Length <= 4096 && Vector512.IsHardwareAccelerated) ||
+            (indexed.Length <= 33 && scanned.Length <= 128))
+            return matched + CalculateShort(indexed, scanned);
+        if (indexed.Length <= 385)
+            return matched + CalculateMedium(indexed, scanned);
+
+        return matched + CalculateLarge(indexed, scanned);
+    }
+
+    private static int CalculateLarge(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
+    {
+        // Cap the first rental for repetitive text. A wider alphabet can have many more distinct pairs.
+        int limit = indexed.Length > 2048 && !System.Text.Ascii.IsValid(indexed) ? 8192 : 2048;
+        int capacity = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Min(indexed.Length - 1, limit) * 2);
+        (uint Key, int Count)[] rented = ArrayPool<(uint, int)>.Shared.Rent(capacity);
         try
         {
-            return CalculateLarge(indexed, scanned, frequencies);
+            Span<(uint Key, int Count)> table = rented.AsSpan(0, capacity);
+            table.Clear();
+            int shift = 32 - BitOperations.Log2((uint)capacity);
+            int used = 0;
+            for (int i = 0; i < indexed.Length - 1; i++)
+            {
+                uint key = ((uint)indexed[i] << 16) | indexed[i + 1];
+                int slot = FindSlot(table, key, shift);
+                if (table[slot].Count != 0)
+                {
+                    table[slot].Count++;
+                    continue;
+                }
+
+                if (used >= capacity - (capacity >> 2))
+                {
+                    capacity = checked(capacity * 2);
+                    shift--;
+                    var next = ArrayPool<(uint, int)>.Shared.Rent(capacity);
+                    Span<(uint Key, int Count)> larger = next.AsSpan(0, capacity);
+                    larger.Clear();
+                    foreach (ref readonly var entry in table)
+                    {
+                        if (entry.Count != 0)
+                            larger[FindSlot(larger, entry.Key, shift)] = entry;
+                    }
+
+                    ArrayPool<(uint, int)>.Shared.Return(rented, clearArray: true);
+                    rented = next;
+                    table = larger;
+                    slot = FindSlot(table, key, shift);
+                }
+
+                table[slot] = (key, 2);
+                used++;
+            }
+
+            return Scan(table, indexed.Length - 1, scanned, shift);
         }
         finally
         {
-            if (frequencies.Capacity <= 4096)
-            {
-                frequencies.Clear();
-                _spare = frequencies;
-            }
+            ArrayPool<(uint, int)>.Shared.Return(rented, clearArray: true);
         }
     }
 
-    [ThreadStatic]
-    private static Dictionary<uint, int>? _spare;
-
-    private static double CalculateLarge(string indexed, string scanned, Dictionary<uint, int> frequencies)
-    {
-        for (var i = 0; i < indexed.Length - 1; i++)
-        {
-            uint bigram = ((uint)indexed[i] << 16) | indexed[i + 1];
-            CollectionsMarshal.GetValueRefOrAddDefault(frequencies, bigram, out _)++;
-        }
-
-        var intersectionSize = 0;
-
-        for (var i = 0; i < scanned.Length - 1; i++)
-        {
-            uint bigram = ((uint)scanned[i] << 16) | scanned[i + 1];
-            ref int frequency = ref CollectionsMarshal.GetValueRefOrNullRef(frequencies, bigram);
-            if (Unsafe.IsNullRef(ref frequency) || frequency == 0)
-                continue;
-
-            intersectionSize++;
-            frequency--;
-            if (intersectionSize == indexed.Length - 1)
-                break;
-        }
-
-        double diceCoefficient = (2.0 * intersectionSize) / (indexed.Length + scanned.Length - 2);
-
-        return diceCoefficient;
-    }
-
-    private static double CalculateMedium(string indexed, string scanned)
+    private static int CalculateMedium(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
     {
         // Keep at least one quarter of the 4 KiB table empty for terminating probes.
         // Count one denotes an exhausted entry so collisions remain searchable.
@@ -120,34 +182,101 @@ public static class DiceCoefficientStringUtil
                 entry.Count++;
         }
 
+        return Scan(table, indexed.Length - 1, scanned, 23);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Scan(Span<(uint Key, int Count)> table, int target, ReadOnlySpan<char> scanned, int shift)
+    {
         var intersection = 0;
         for (var i = 0; i < scanned.Length - 1; i++)
         {
             uint key = ((uint)scanned[i] << 16) | scanned[i + 1];
-            ref int count = ref table[FindSlot(table, key)].Count;
+            ref int count = ref table[FindSlot(table, key, shift)].Count;
             if (count <= 1)
                 continue;
 
             count--;
-            if (++intersection == indexed.Length - 1)
+            if (++intersection == target)
                 break;
         }
 
-        return 2.0 * intersection / (indexed.Length + scanned.Length - 2);
+        return intersection;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int FindSlot(ReadOnlySpan<(uint Key, int Count)> table, uint key)
+    private static int FindSlot(ReadOnlySpan<(uint Key, int Count)> table, uint key, int shift = 23)
     {
-        int slot = (int)(unchecked(key * 2654435769u) >> 23);
+        int slot = (int)(unchecked(key * 2654435769u) >> shift);
         while (table[slot].Count != 0 && table[slot].Key != key)
-            slot = (slot + 1) & 511;
+            slot = (slot + 1) & (table.Length - 1);
         return slot;
     }
 
-    private static double CalculateShort(string indexed, string scanned)
+    private static int CountOneVector(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
     {
-        Span<uint> remaining = stackalloc uint[indexed.Length - 1];
+        Span<char> padded = stackalloc char[32];
+        padded.Clear();
+        indexed.CopyTo(padded);
+        var units = Vector512.Create(MemoryMarshal.Cast<char, ushort>(padded));
+        uint remaining = (1u << (indexed.Length - 1)) - 1;
+        uint first = (uint)Vector512.Equals(units, Vector512.Create((ushort)scanned[0])).ExtractMostSignificantBits();
+
+        for (int i = 1; i < scanned.Length && remaining != 0; i++)
+        {
+            uint second = (uint)Vector512.Equals(units, Vector512.Create((ushort)scanned[i])).ExtractMostSignificantBits();
+            // Align adjacent character matches and consume only the lowest available pair.
+            uint matches = first & (second >> 1) & remaining;
+            remaining ^= matches & unchecked(0u - matches);
+            first = second;
+        }
+
+        return indexed.Length - 1 - BitOperations.PopCount(remaining);
+    }
+
+    private static int CountTwoVectors(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
+    {
+        Span<char> padded = stackalloc char[64];
+        padded.Clear();
+        indexed.CopyTo(padded);
+        var lower = Vector512.Create(MemoryMarshal.Cast<char, ushort>(padded));
+        var upper = Vector512.Create(MemoryMarshal.Cast<char, ushort>(padded[32..]));
+
+        ulong Matches(char c)
+        {
+            Vector512<ushort> target = Vector512.Create((ushort)c);
+            return Vector512.Equals(lower, target).ExtractMostSignificantBits() |
+                   (Vector512.Equals(upper, target).ExtractMostSignificantBits() << 32);
+        }
+
+        ulong remaining = (1UL << (indexed.Length - 1)) - 1;
+        ulong first = Matches(scanned[0]);
+        for (int i = 1; i < scanned.Length && remaining != 0; i++)
+        {
+            ulong second = Matches(scanned[i]);
+            ulong matches = first & (second >> 1) & remaining;
+            remaining ^= matches & unchecked(0UL - matches);
+            first = second;
+        }
+
+        return indexed.Length - 1 - BitOperations.PopCount(remaining);
+    }
+
+    private static int CalculateShort(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
+    {
+        if (indexed.Length > 32 && Vector512.IsHardwareAccelerated)
+            return CountTwoVectors(indexed, scanned);
+
+        if (indexed.Length <= 32 && scanned.Length > 8 && Vector256.IsHardwareAccelerated)
+            return CountOneVector(indexed, scanned);
+
+        return CountTiny(indexed, scanned);
+    }
+
+    private static int CountTiny(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
+    {
+        Span<uint> remaining = stackalloc uint[32];
+        remaining = remaining[..(indexed.Length - 1)];
         for (int i = 0; i < remaining.Length; i++)
             remaining[i] = ((uint)indexed[i] << 16) | indexed[i + 1];
 
@@ -163,7 +292,6 @@ public static class DiceCoefficientStringUtil
             remaining = remaining[..^1];
         }
 
-        int intersection = indexed.Length - 1 - remaining.Length;
-        return 2.0 * intersection / (indexed.Length + scanned.Length - 2);
+        return indexed.Length - 1 - remaining.Length;
     }
 }

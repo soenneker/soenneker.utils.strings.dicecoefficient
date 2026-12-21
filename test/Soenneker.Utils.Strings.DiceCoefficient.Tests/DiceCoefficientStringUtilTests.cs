@@ -12,6 +12,63 @@ public class DiceCoefficientStringUtilTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments(3)]
+    [Arguments(9)]
+    [Arguments(16)]
+    [Arguments(17)]
+    [Arguments(32)]
+    [Arguments(33)]
+    [Arguments(63)]
+    [Arguments(64)]
+    [Arguments(65)]
+    [Arguments(386)]
+    [Arguments(16384)]
+    public void Pair_counts_match_a_multiset_after_trimming_or_growing(int length)
+    {
+        var random = new System.Random(length);
+        string Make() => string.Create(length, random, (chars, rng) =>
+        {
+            for (int i = 0; i < chars.Length; i++)
+                chars[i] = (char)rng.Next(length <= 33 ? 3 : 65536);
+        });
+
+        string left = "x" + Make()[1..];
+        string right = "y" + Make()[1..] + "\0\0";
+        Check(left, right);
+        Check(left, right + "0123456789");
+        Check("aaa", "baaaaaaaaaa");
+        Check("aaa", "baabbbbbbb");
+        Check("prefix" + left + "suffix", "prefix" + right + "suffix");
+        Check(left, left.Insert(length / 2, "ab"));
+
+        static void Check(string a, string b)
+        {
+            var counts = new System.Collections.Generic.Dictionary<(char, char), int>();
+            for (int i = 1; i < a.Length; i++)
+            {
+                var key = (a[i - 1], a[i]);
+                counts.TryGetValue(key, out int count);
+                counts[key] = count + 1;
+            }
+
+            int matched = 0;
+            for (int i = 1; i < b.Length; i++)
+            {
+                var key = (b[i - 1], b[i]);
+                if (counts.TryGetValue(key, out int count) && count > 0)
+                {
+                    counts[key] = count - 1;
+                    matched++;
+                }
+            }
+
+            double expected = 2.0 * matched / (a.Length + b.Length - 2);
+            DiceCoefficientStringUtil.Calculate(a, b).Should().Be(expected);
+            DiceCoefficientStringUtil.Calculate(b, a).Should().Be(expected);
+        }
+    }
+
+    [Test]
     [Arguments(33)]
     [Arguments(34)]
     [Arguments(385)]
