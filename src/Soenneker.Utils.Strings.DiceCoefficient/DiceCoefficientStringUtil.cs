@@ -45,6 +45,11 @@ public static class DiceCoefficientStringUtil
 
         string indexed = s1.Length <= s2.Length ? s1 : s2;
         string scanned = ReferenceEquals(indexed, s1) ? s2 : s1;
+
+        // A single bigram can contribute at most one match, even if repeated.
+        if (indexed.Length == 2)
+            return scanned.Contains(indexed, StringComparison.Ordinal) ? 2.0 / scanned.Length : 0.0;
+
         if (indexed.Length <= 33 && scanned.Length <= 128)
             return CalculateShort(indexed, scanned);
 
