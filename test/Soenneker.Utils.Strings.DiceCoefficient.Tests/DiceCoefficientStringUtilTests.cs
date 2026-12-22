@@ -12,6 +12,37 @@ public class DiceCoefficientStringUtilTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments(2048)]
+    [Arguments(2049)]
+    [Arguments(65536)]
+    [Arguments(65537)]
+    public void Repeated_ascii_pairs_keep_the_full_count(int length)
+    {
+        string text = new string('\0', length);
+        string other = "\u007f" + text + "\u007f";
+        double expected = (length - 1d) / length;
+
+        DiceCoefficientStringUtil.Calculate(text, other).Should().Be(expected);
+        DiceCoefficientStringUtil.Calculate(other, text).Should().Be(expected);
+    }
+
+    [Test]
+    public void A_nonuniform_input_can_exceed_the_narrow_pair_count()
+    {
+        string text = "a" + new string('x', 65537);
+        string other = "b" + new string('x', 65537) + "c";
+        DiceCoefficientStringUtil.Calculate(text, other).Should().Be(2d * 65536 / 131075);
+    }
+
+    [Test]
+    public void Non_ascii_pairs_in_the_longer_input_do_not_alias_ascii_pairs()
+    {
+        string text = new string('\0', 3000);
+        string other = "\u0080" + new string('\0', 2999) + "\u0080";
+        DiceCoefficientStringUtil.Calculate(text, other).Should().Be(2d * 2998 / 5999);
+    }
+
+    [Test]
     [Arguments(3)]
     [Arguments(9)]
     [Arguments(16)]

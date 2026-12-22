@@ -109,7 +109,79 @@ public static class DiceCoefficientStringUtil
         if (indexed.Length <= 385)
             return matched + CalculateMedium(indexed, scanned);
 
+        if (indexed.Length > 2048 && System.Text.Ascii.IsValid(indexed))
+        {
+            if (indexed.IndexOfAnyExcept(indexed[0]) < 0)
+                return matched + CountRepeated(indexed[0], indexed.Length - 1, scanned);
+
+            int matches = TryCountAscii(indexed, scanned);
+            if (matches >= 0)
+                return matched + matches;
+        }
+
         return matched + CalculateLarge(indexed, scanned);
+    }
+
+    private static int CountRepeated(char value, int target, ReadOnlySpan<char> scanned)
+    {
+        int matches = 0;
+        int previous = 0;
+        foreach (char c in scanned)
+        {
+            int current = c == value ? 1 : 0;
+            matches += previous & current;
+            if (matches == target)
+                break;
+
+            previous = current;
+        }
+
+        return matches;
+    }
+
+    // Two ASCII characters form a 14-bit index. Fall back to full-width counts
+    // only if a single pair actually overflows its slot.
+    private static int TryCountAscii(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
+    {
+        const int capacity = 128 * 128;
+        // Use the same 32 KiB pool bucket as CalculateLarge so overflow can reuse the buffer.
+        (uint, int)[] rented = ArrayPool<(uint, int)>.Shared.Rent(capacity / 4);
+        try
+        {
+            Span<ushort> counts = MemoryMarshal.Cast<(uint, int), ushort>(rented.AsSpan(0, capacity / 4));
+            counts.Clear();
+            for (int i = 1; i < indexed.Length; i++)
+            {
+                ref ushort count = ref counts[(indexed[i - 1] << 7) | indexed[i]];
+                if (count == ushort.MaxValue)
+                    return -1;
+
+                count++;
+            }
+
+            int matches = 0;
+            for (int i = 1; i < scanned.Length; i++)
+            {
+                int left = scanned[i - 1];
+                int right = scanned[i];
+                if ((left | right) >= 128)
+                    continue;
+
+                ref ushort count = ref counts[(left << 7) | right];
+                if (count == 0)
+                    continue;
+
+                count--;
+                if (++matches == indexed.Length - 1)
+                    break;
+            }
+
+            return matches;
+        }
+        finally
+        {
+            ArrayPool<(uint, int)>.Shared.Return(rented, clearArray: true);
+        }
     }
 
     private static int CalculateLarge(ReadOnlySpan<char> indexed, ReadOnlySpan<char> scanned)
