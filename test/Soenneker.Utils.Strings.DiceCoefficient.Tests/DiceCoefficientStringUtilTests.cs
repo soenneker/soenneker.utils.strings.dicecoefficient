@@ -12,6 +12,29 @@ public class DiceCoefficientStringUtilTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments(128)]
+    [Arguments(385)]
+    [Arguments(1024)]
+    [Arguments(8192)]
+    public void Repeated_unicode_matches_include_cross_block_pairs(int length)
+    {
+        string repeated = new string('\u03bb', length);
+        string split = "!" + new string('\u03bb', 65) + "." + new string('\u03bb', length - 68) + "?";
+        double expected = (length - 5d) / (length - 1);
+        DiceCoefficientStringUtil.Calculate(repeated, split).Should().Be(expected);
+        DiceCoefficientStringUtil.Calculate(split, repeated).Should().Be(expected);
+    }
+
+    [Test]
+    public void Wrapped_copy_matches_every_pair_once()
+    {
+        string value = string.Concat(System.Linq.Enumerable.Repeat("abcd", 1024));
+        string wrapped = "start" + value + "end";
+        double expected = 2d * (value.Length - 1) / (value.Length + wrapped.Length - 2);
+        DiceCoefficientStringUtil.Calculate(value, wrapped).Should().Be(expected);
+    }
+
+    [Test]
     [Arguments(2048)]
     [Arguments(2049)]
     [Arguments(65536)]

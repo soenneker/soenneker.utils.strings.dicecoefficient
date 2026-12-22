@@ -106,14 +106,25 @@ public static class DiceCoefficientStringUtil
         if ((indexed.Length <= 64 && scanned.Length <= 4096 && Vector512.IsHardwareAccelerated) ||
             (indexed.Length <= 33 && scanned.Length <= 128))
             return matched + CalculateShort(indexed, scanned);
+        if (indexed.Length >= 128)
+        {
+            // A contiguous copy contributes every pair. Bound the number of candidate start positions.
+            int extra = scanned.Length - indexed.Length;
+            if (extra is >= 2 and <= 64 && scanned[1..^1].Contains(indexed, StringComparison.Ordinal))
+                return matched + indexed.Length - 1;
+
+            if (indexed[0] == indexed[^1] && !indexed.ContainsAnyExcept(indexed[0]))
+                return matched + CountRepeated(indexed[0], indexed.Length - 1, scanned);
+
+            if (scanned[0] == scanned[^1] && !scanned.ContainsAnyExcept(scanned[0]))
+                return matched + CountRepeated(scanned[0], indexed.Length - 1, indexed);
+        }
+
         if (indexed.Length <= 385)
             return matched + CalculateMedium(indexed, scanned);
 
         if (indexed.Length > 2048 && System.Text.Ascii.IsValid(indexed))
         {
-            if (indexed.IndexOfAnyExcept(indexed[0]) < 0)
-                return matched + CountRepeated(indexed[0], indexed.Length - 1, scanned);
-
             int matches = TryCountAscii(indexed, scanned);
             if (matches >= 0)
                 return matched + matches;
@@ -122,14 +133,34 @@ public static class DiceCoefficientStringUtil
         return matched + CalculateLarge(indexed, scanned);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int CountRepeated(char value, int target, ReadOnlySpan<char> scanned)
     {
         int matches = 0;
-        int previous = 0;
-        foreach (char c in scanned)
+        uint previous = 0;
+        int i = 0;
+        if (Vector128.IsHardwareAccelerated)
         {
-            int current = c == value ? 1 : 0;
-            matches += previous & current;
+            ReadOnlySpan<ushort> units = MemoryMarshal.Cast<char, ushort>(scanned);
+            int width = Vector256.IsHardwareAccelerated ? Vector256<ushort>.Count : Vector128<ushort>.Count;
+            for (; i <= units.Length - width; i += width)
+            {
+                uint mask = Vector256.IsHardwareAccelerated
+                    ? Vector256.Equals(Vector256.Create(units[i..]), Vector256.Create((ushort)value)).ExtractMostSignificantBits()
+                    : Vector128.Equals(Vector128.Create(units[i..]), Vector128.Create((ushort)value)).ExtractMostSignificantBits();
+                // Carry the previous block's final bit to include pairs crossing the boundary.
+                matches += BitOperations.PopCount(mask & ((mask << 1) | previous));
+                if (matches >= target)
+                    return target;
+
+                previous = mask >> (width - 1);
+            }
+        }
+
+        for (; i < scanned.Length; i++)
+        {
+            uint current = scanned[i] == value ? 1u : 0u;
+            matches += (int)(previous & current);
             if (matches == target)
                 break;
 
